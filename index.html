@@ -4912,7 +4912,7 @@ renderers.orders = function() {
     "<div class='filters'>" +
       "<div class='filters-right'><div class='search-box'>" +
         "<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-linecap='round' stroke-linejoin='round'><circle cx='11' cy='11' r='8'/><line x1='21' y1='21' x2='16.65' y2='16.65'/></svg>" +
-        "<input type='text' placeholder='Пошук...' value=\"" + ordersSearch.replace(/"/g,"&quot;") + "\" oninput='onOrdersSearch(this.value)'></div></div>" +
+        "<input type='text' placeholder='Клієнт, телефон або виріб…' value=\"" + ordersSearch.replace(/"/g,"&quot;") + "\" oninput='onOrdersSearch(this.value)'></div></div>" +
     "</div>" +
     "<div class='orders-scroll' id='orders-scroll'></div>";
 
@@ -4935,6 +4935,33 @@ function setOrdersPayFilter(k) { ordersPayFilter = k; renderers.orders(); }
 function toggleOrdersItemsSub() { ordersShowItems = !ordersShowItems; renderers.orders(); }
 function onOrdersSearch(v) { ordersSearch = v; renderOrdersList(); }
 
+/* Пошук за виробом: слова з поля пошуку шукаються у виді, бренді, кольорі, послугах і коментарі.
+   Усі слова мають збігтись в одному виробі (напр. «лофери gucci»). */
+function orderQToks(q) {
+  return String(q || "").trim().toLowerCase().split(/\s+/).filter(Boolean).map(t => t.length > 4 ? t.slice(0, -1) : t);
+}
+function orderItemHits(num, q) {
+  const toks = orderQToks(q);
+  if (!toks.length) return [];
+  return ITEMS.filter(i => gv(i,"Номер замовлення") === num).filter(i => {
+    const hay = [gv(i,"Тип"), gv(i,"Бренд"), gv(i,"Колір"), gv(i,"Послуги"), gv(i,"Коментар")].join(" ").toLowerCase();
+    return toks.every(t => hay.indexOf(t) > -1);
+  });
+}
+function orderHitHL(text, q) {
+  let out = String(text).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+  orderQToks(q).forEach(k => {
+    out = out.replace(new RegExp("(" + k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ")", "ig"), "<mark>$1</mark>");
+  });
+  return out;
+}
+function orderHitsHTML(num, q) {
+  const hits = orderItemHits(num, q);
+  if (!hits.length) return "";
+  return "<div class='olr-hit'>" + hits.map(i =>
+    "<span class='olr-hit-chip'>" + orderHitHL([gv(i,"Тип"), gv(i,"Бренд"), gv(i,"Колір")].filter(Boolean).join(" · ") || "Виріб", q) + "</span>").join("") + "</div>";
+}
+
 function renderOrdersList() {
   const box = document.getElementById("orders-scroll");
   if (!box) return;
@@ -4950,8 +4977,10 @@ function renderOrdersList() {
     const qOk = !q ||
       gv(o,"Ім'я клієнта").toLowerCase().includes(q) ||
       num.toLowerCase().includes(q) ||
-      gv(o,"Телефон").includes(q);
-    return stOk && payOk && qOk;
+      gv(o,"Телефон").includes(q) ||
+      orderItemHits(num, q).length > 0;
+    /* пошук ходить по всіх замовленнях, включно з виданими (щоб згадати клієнта за виробом) */
+    return (q ? true : stOk) && payOk && qOk;
   }).reverse();
 
   if (!filtered.length) {
@@ -4997,6 +5026,7 @@ function renderOrdersList() {
         "<span class='olr-item'>" + orderItemName(num) + "<span class='olr-count'> · " + itemsCnt + " " + pluralUk(itemsCnt, "річ", "речі", "речей") + "</span></span>" +
         "<span class='olr-mt'>" + (master ? master + " · " : "") + dowDate(term) + "</span>" +
       "</div>" +
+      (q ? orderHitsHTML(num, q) : "") +
     "</div>";
   };
   const half = Math.ceil(filtered.length / 2);
@@ -8495,6 +8525,10 @@ loadPrice();
 })();
 </script>
 <style id="pl-new-css">
+.olr-hit{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;padding-top:8px;border-top:1px dashed var(--line)}
+.olr-hit-chip{background:var(--accent-soft);border:1px solid var(--cognac-border);border-radius:999px;padding:3px 10px;font-size:12.5px;color:var(--txt)}
+.olr-hit mark{background:rgba(160,132,92,.3);color:inherit;border-radius:3px;padding:0 1px}
+
 /* ═══ Прайс (острівці) + Кошторис ═══ */
 /* ВАРІАНТ: компактний список */
 .pn-wrap{max-width:860px;margin:0 auto}
