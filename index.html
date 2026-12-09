@@ -297,7 +297,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Tenor+Sans&family=Commissioner:wght@300;400;500;600&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Sortable/1.15.0/Sortable.min.js"></script>
-<script src="js/ru.js?v=1"></script>
+<script src="js/ru.js?v=2"></script>
 <style>
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -4908,12 +4908,11 @@ renderers.orders = function() {
       "</div>" +
     "</div>" +
     "<div class='ord-tiles'>" + tilesHTML + "</div>" +
-    periodTabsHTML("orders") +
     "<div class='filters'>" +
       "<div class='filters-right'><div class='search-box'>" +
         "<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-linecap='round' stroke-linejoin='round'><circle cx='11' cy='11' r='8'/><line x1='21' y1='21' x2='16.65' y2='16.65'/></svg>" +
-        "<input type='text' placeholder='Клієнт, телефон або виріб…' value=\"" + ordersSearch.replace(/"/g,"&quot;") + "\" oninput='onOrdersSearch(this.value)'></div></div>" +
-    "</div>" +
+        "<input type='text' placeholder='Клієнт, телефон або виріб…' value=\"" + ordersSearch.replace(/"/g,"&quot;") + "\" oninput='onOrdersSearch(this.value)'></div>" + ordFilterBtnHTML() + "</div>" +
+    "</div>" + ordFilterPanelHTML() +
     "<div class='orders-scroll' id='orders-scroll'></div>";
 
   renderOrdersList();
@@ -4923,6 +4922,7 @@ renderers.orders = function() {
    якщо обрано конкретні статуси — показуємо тільки їх. Використовується і у
    списку замовлень, і у підрахунку лічильників оплати, щоб вони завжди збігались. */
 function statusVisible(num) {
+  if (ordSeesIssued()) return true;
   return ordersFilter.size === 0 ? getStatus(num) !== "issued" : ordersFilter.has(getStatus(num));
 }
 function setOrdersFilter(k) {
@@ -4934,6 +4934,159 @@ function setOrdersFilter(k) {
 function setOrdersPayFilter(k) { ordersPayFilter = k; renderers.orders(); }
 function toggleOrdersItemsSub() { ordersShowItems = !ordersShowItems; renderers.orders(); }
 function onOrdersSearch(v) { ordersSearch = v; renderOrdersList(); }
+
+/* ═══════════════ СОРТУВАННЯ ТА ФІЛЬТРИ СПИСКУ ЗАМОВЛЕНЬ ═══════════════
+   Одна кнопка «Фільтри» поруч із пошуком. Усередині три вкладки: Сортування, Фільтри
+   (приймальник, спосіб оплати), Дата (створено / видано). Лише сортування запам'ятовується
+   у браузері; решта фільтрів скидається при перезавантаженні. */
+const ORD_SORTS = [["","Нові спочатку"],["issued","Останні видані"],["term","За терміном"],["name","Клієнт А–Я"]];
+const ORD_PAYS = ["Готівка","Картка","ФОП","Без передоплати"];
+const ORD_DATE_FIELDS = [["created","Створено"],["issued","Видано"]];
+const ORD_PRESETS = [["today","Сьогодні"],["yest","Вчора"],["7","7 днів"],["30","30 днів"],["month","Цей місяць"],["pmonth","Минулий місяць"],["year","Рік"],["custom","Діапазон…"]];
+let ordF = { sort: "", rec: {}, pay: {}, field: "created", from: null, to: null, preset: "" };
+let ordFOpen = false, ordFTab = "sort";
+try { const sv = localStorage.getItem("rw_ord_sort"); if (sv && ORD_SORTS.some(x => x[0] === sv)) ordF.sort = sv; } catch (e) {}
+
+function ordKeys(o) { return Object.keys(o).filter(k => o[k]); }
+function ordDateOn() { return !!(ordF.from || ordF.to); }
+function ordFCount() { return ordKeys(ordF.rec).length + ordKeys(ordF.pay).length + (ordDateOn() ? 1 : 0); }
+function ordPD(s) {
+  const m = String(s || "").match(/(\d{1,2})\.(\d{1,2})\.(\d{4})(?:\s+(\d{1,2}):(\d{2}))?/);
+  return m ? new Date(+m[3], +m[2]-1, +m[1], +(m[4] || 0), +(m[5] || 0)) : null;
+}
+function ordDay0(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
+function ordFD(d) { return p2(d.getDate()) + "." + p2(d.getMonth()+1); }
+function ordFT(d) { return p2(d.getHours()) + ":" + p2(d.getMinutes()); }
+function ordItemsOf(o) { const n = gv(o,"Номер замовлення"); return ITEMS.filter(i => gv(i,"Номер замовлення") === n); }
+function ordIssueDates(o) { return ordItemsOf(o).map(i => ordPD(gv(i,"Дата видачі"))).filter(Boolean); }
+function ordLastIssue(o) { const a = ordIssueDates(o); return a.length ? Math.max.apply(null, a.map(Number)) : 0; }
+function ordDatesOf(o, f) { return f === "issued" ? ordIssueDates(o) : [ordPD(gv(o,"Дата створення"))].filter(Boolean); }
+function ordPayMethod(o) {
+  const m = gv(o,"Спосіб передоплати");
+  return (/передплата/i.test(gv(o,"Оплата")) && m) ? m : "Без передоплати";
+}
+function ordFilterOk(o) {
+  const r = ordKeys(ordF.rec);
+  if (r.length && r.indexOf(gv(o,"Приймальник")) < 0) return false;
+  const p = ordKeys(ordF.pay);
+  if (p.length && p.indexOf(ordPayMethod(o)) < 0) return false;
+  if (ordDateOn()) {
+    const hit = ordDatesOf(o, ordF.field).some(d => { d = ordDay0(d); return (!ordF.from || d >= ordF.from) && (!ordF.to || d <= ordF.to); });
+    if (!hit) return false;
+  }
+  return true;
+}
+/* Видані замовлення зазвичай приховані; для «Останні видані» і дати «Видано» їх треба показати */
+function ordSeesIssued() { return ordF.sort === "issued" || (ordDateOn() && ordF.field === "issued"); }
+function ordSortApply(arr) {
+  const b = arr.slice();
+  if (ordF.sort === "issued") b.sort((x, y) => (ordLastIssue(y) - ordLastIssue(x)) || 0);
+  else if (ordF.sort === "term") {
+    const k = o => { const d = ordPD(gv(o,"Термін")); return d ? +d : 9e15; };
+    b.sort((x, y) => k(x) - k(y));
+    return b;
+  } else if (ordF.sort === "name") {
+    b.sort((x, y) => gv(x,"Ім'я клієнта").localeCompare(gv(y,"Ім'я клієнта"), "uk"));
+    return b;
+  } else return b.reverse(); /* за замовчуванням: нові зверху, як було */
+  /* «Останні видані»: спершу видані за датою видачі, далі решта — нові зверху */
+  const issued = b.filter(o => ordLastIssue(o) > 0), rest = arr.filter(o => ordLastIssue(o) === 0).reverse();
+  return issued.concat(rest);
+}
+function ordToday() { return ordDay0(new Date()); }
+function ordAdd(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
+function ordSetPre(k) {
+  const t = ordToday(); ordF.preset = k;
+  if (k === "today") { ordF.from = t; ordF.to = t; }
+  else if (k === "yest") { ordF.from = ordAdd(t,-1); ordF.to = ordAdd(t,-1); }
+  else if (k === "7") { ordF.from = ordAdd(t,-6); ordF.to = t; }
+  else if (k === "30") { ordF.from = ordAdd(t,-29); ordF.to = t; }
+  else if (k === "month") { ordF.from = new Date(t.getFullYear(), t.getMonth(), 1); ordF.to = t; }
+  else if (k === "pmonth") { ordF.from = new Date(t.getFullYear(), t.getMonth()-1, 1); ordF.to = new Date(t.getFullYear(), t.getMonth(), 0); }
+  else if (k === "year") { ordF.from = new Date(t.getFullYear(), 0, 1); ordF.to = t; }
+  else if (k === "custom" && !ordF.from && !ordF.to) { ordF.from = ordAdd(t,-6); ordF.to = t; }
+}
+function ordRangeTxt() {
+  if (!ordDateOn()) return "";
+  const a = ordF.from, b = ordF.to;
+  if (a && b && +a === +b) return ordFD(a) + "." + a.getFullYear();
+  return (a ? ordFD(a) : "…") + " – " + (b ? ordFD(b) + "." + b.getFullYear() : "…");
+}
+function ordEsc(s) { return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/'/g,"&#39;"); }
+function ordChips(items, isOn, fn) {
+  return items.map(it => "<button class='of-chip" + (isOn(it[0]) ? " on" : "") + "' onclick=\"" + fn + "(this.dataset.v)\" data-v='" + ordEsc(it[0]) + "'>" + ordEsc(it[1]) + "</button>").join("");
+}
+function ordFilterBtnHTML() {
+  const n = ordFCount();
+  return "<button id='of-btn' class='of-btn" + ((n || ordF.sort) ? " act" : "") + "' onclick='ordFToggle()'>" +
+    "<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M4 6h16M7 12h10M10 18h4'/></svg>Фільтри" +
+    (n ? "<span class='of-n'>" + n + "</span>" : "") + "</button>";
+}
+function ordFilterPanelHTML() {
+  if (!ordFOpen) return "";
+  const nf = ordKeys(ordF.rec).length + ordKeys(ordF.pay).length;
+  const tabs = [["sort","Сортування",""],["f","Фільтри",nf ? " · " + nf : ""],["date","Дата",ordDateOn() ? " ●" : ""]];
+  let body = "";
+  if (ordFTab === "sort") {
+    body = "<div class='of-h'>Сортування</div><div class='of-chips'>" + ordChips(ORD_SORTS, v => ordF.sort === v, "ordFSort") + "</div>";
+  } else if (ordFTab === "f") {
+    const names = [];
+    ORDERS.forEach(o => { const n = gv(o,"Приймальник"); if (n && names.indexOf(n) < 0) names.push(n); });
+    body = "<div class='of-h'>Приймальник</div><div class='of-chips'>" + ordChips(names.map(n => [n, n]), v => ordF.rec[v], "ordFRec") + "</div>" +
+      "<div class='of-h'>Спосіб оплати</div><div class='of-chips'>" + ordChips(ORD_PAYS.map(n => [n, n]), v => ordF.pay[v], "ordFPay") + "</div>";
+  } else {
+    const seg = "<div class='of-seg'>" + ORD_DATE_FIELDS.map(x => "<button class='" + (ordF.field === x[0] ? "on" : "") + "' onclick=\"ordFField('" + x[0] + "')\">" + x[1] + "</button>").join("") + "</div>";
+    const cu = ordF.preset === "custom"
+      ? "<div class='of-cust'><input type='date' value='" + (ordF.from ? isoD(ordF.from) : "") + "' onchange=\"ordFCust('from',this.value)\"><span>—</span><input type='date' value='" + (ordF.to ? isoD(ordF.to) : "") + "' onchange=\"ordFCust('to',this.value)\"></div>" : "";
+    body = "<div class='of-h'>За якою датою</div>" + seg + "<div class='of-h'>Період</div><div class='of-chips'>" + ordChips(ORD_PRESETS, v => ordF.preset === v, "ordFPre") +
+      (ordDateOn() ? "<button class='of-chip' onclick='ordFNoDate()'>✕ без дати</button>" : "") + "</div>" + cu;
+  }
+  const n = ordFCount();
+  const btn = document.getElementById("of-btn");
+  const top = btn ? Math.round(btn.getBoundingClientRect().bottom + 8) : 120;
+  return "<div class='of-scrim' onclick='ordFClose()'></div><div class='of-pop' style='top:" + top + "px'>" +
+    "<div class='of-tabs'>" + tabs.map(t => "<button class='" + (ordFTab === t[0] ? "on" : "") + "' onclick=\"ordFTabSet('" + t[0] + "')\"><span>" + t[1] + "</span>" + t[2] + "</button>").join("") + "</div>" + body +
+    "<div class='of-ft'><button onclick='ordFClear()'>Скинути все</button><button class='ok' onclick='ordFClose()'><span>Показати</span>" + (n ? " · " + n : "") + "</button></div></div>";
+}
+function ordInfoHTML(n) {
+  const fc = ordFCount();
+  if (!fc && !ordF.sort) return "";
+  const tags = [];
+  if (ordF.sort) tags.push("<span class='of-tag s'>↕ " + ORD_SORTS.filter(x => x[0] === ordF.sort)[0][1] + "</span>");
+  ordKeys(ordF.rec).forEach(k => tags.push("<span class='of-tag'><i>Приймальник</i>: " + ordEsc(k) + " <a onclick=\"ordFRec(this.dataset.v)\" data-v='" + ordEsc(k) + "'>✕</a></span>"));
+  ordKeys(ordF.pay).forEach(k => tags.push("<span class='of-tag'>" + ordEsc(k) + " <a onclick=\"ordFPay(this.dataset.v)\" data-v='" + ordEsc(k) + "'>✕</a></span>"));
+  if (ordDateOn()) tags.push("<span class='of-tag'><i>" + ORD_DATE_FIELDS.filter(x => x[0] === ordF.field)[0][1] + "</i>: " + ordRangeTxt() + " <a onclick='ordFNoDate()'>✕</a></span>");
+  return "<div class='of-info'><span><i>Показано</i> <b>" + n + "</b></span>" + tags.join("") + "<button onclick='ordFClear()'>Скинути</button></div>";
+}
+function ordDateChipsHTML(o) {
+  let h = "";
+  if (ordF.sort === "issued") {
+    const li = ordLastIssue(o);
+    h = li ? "<span class='olr-hit-chip'><i>Видано</i> " + ordFD(new Date(li)) + " · " + ordFT(new Date(li)) + "</span>" : "<span class='olr-hit-chip' style='opacity:.55'>Ще не видано</span>";
+  } else if (ordDateOn()) {
+    const lbl = ORD_DATE_FIELDS.filter(x => x[0] === ordF.field)[0][1];
+    h = ordDatesOf(o, ordF.field).map(Number).filter((v, i, a) => a.indexOf(v) === i).sort((a, b) => a - b)
+      .map(v => "<span class='olr-hit-chip'><i>" + lbl + "</i> " + ordFD(new Date(v)) + "</span>").join("");
+  }
+  return h ? "<div class='olr-hit'>" + h + "</div>" : "";
+}
+function ordFRefresh() { if (currentPage === "orders") renderers.orders(); }
+function ordFToggle() { ordFOpen = !ordFOpen; ordFRefresh(); }
+function ordFClose() { ordFOpen = false; ordFRefresh(); }
+function ordFTabSet(t) { ordFTab = t; ordFRefresh(); }
+function ordFSort(k) { ordF.sort = k; try { localStorage.setItem("rw_ord_sort", k); } catch (e) {} ordFRefresh(); }
+function ordFRec(k) { ordF.rec[k] = !ordF.rec[k]; ordFRefresh(); }
+function ordFPay(k) { ordF.pay[k] = !ordF.pay[k]; ordFRefresh(); }
+function ordFField(k) { ordF.field = k; ordFRefresh(); }
+function ordFPre(k) { ordSetPre(k); ordFRefresh(); }
+function ordFCust(w, v) { ordF.preset = "custom"; ordF[w] = parseIso(v); ordFRefresh(); }
+function ordFNoDate() { ordF.from = null; ordF.to = null; ordF.preset = ""; ordFRefresh(); }
+function ordFClear() {
+  ordF.rec = {}; ordF.pay = {}; ordF.from = null; ordF.to = null; ordF.preset = ""; ordF.sort = ""; ordFOpen = false;
+  try { localStorage.removeItem("rw_ord_sort"); } catch (e) {}
+  ordFRefresh();
+}
+
 
 /* Пошук за виробом: слова з поля пошуку шукаються у виді, бренді, кольорі, послугах і коментарі.
    Усі слова мають збігтись в одному виробі (напр. «лофери gucci»). */
@@ -4969,7 +5122,7 @@ function renderOrdersList() {
   if (!dataLoaded) { box.innerHTML = "<div class='orders-loading'>Завантаження...</div>"; return; }
 
   const q = ordersSearch.trim().toLowerCase();
-  const filtered = ordersInPeriod("orders").filter(o => {
+  let filtered = ordersInPeriod("orders").filter(o => {
     const num = gv(o,"Номер замовлення");
     const stOk = statusVisible(num);
     const payOk = ordersPayFilter === "all" ||
@@ -4981,10 +5134,12 @@ function renderOrdersList() {
       orderItemHits(num, q).length > 0;
     /* пошук ходить по всіх замовленнях, включно з виданими (щоб згадати клієнта за виробом) */
     return (q ? true : stOk) && payOk && qOk;
-  }).reverse();
+  });
+  filtered = ordSortApply(filtered);
+  const ordInfo = ordInfoHTML(filtered.length);
 
   if (!filtered.length) {
-    box.innerHTML = "<div class='orders-empty'>Немає замовлень</div>";
+    box.innerHTML = ordInfo + "<div class='orders-empty'>Немає замовлень</div>";
     return;
   }
 
@@ -5026,13 +5181,13 @@ function renderOrdersList() {
         "<span class='olr-item'>" + orderItemName(num) + "<span class='olr-count'> · " + itemsCnt + " " + pluralUk(itemsCnt, "річ", "речі", "речей") + "</span></span>" +
         "<span class='olr-mt'>" + (master ? master + " · " : "") + dowDate(term) + "</span>" +
       "</div>" +
-      (q ? orderHitsHTML(num, q) : "") +
+      (q ? orderHitsHTML(num, q) : "") + ordDateChipsHTML(o) +
     "</div>";
   };
   const half = Math.ceil(filtered.length / 2);
   const leftHtml = filtered.slice(0, half).map(rowHTML).join("");
   const rightHtml = filtered.slice(half).map(rowHTML).join("");
-  box.innerHTML = "<div class='orders-2col'>" +
+  box.innerHTML = ordInfo + "<div class='orders-2col'>" +
     "<div class='olcol'>" + leftHtml + "</div>" +
     (rightHtml ? "<div class='olcol'>" + rightHtml + "</div>" : "") +
   "</div>";
@@ -5142,7 +5297,8 @@ function orderNoteClean(o) {
 }
 function ordersInPeriod(tab) {
   const bd = periodBounds(tab);
-  const base = ORDERS.filter(o => !isOrderDeleted(o));
+  let base = ORDERS.filter(o => !isOrderDeleted(o));
+  if (tab === "orders") base = base.filter(ordFilterOk);
   if (!bd.from && !bd.to) return base;
   return base.filter(o => periodInRange(orderDate(o), bd));
 }
@@ -8525,8 +8681,44 @@ loadPrice();
 })();
 </script>
 <style id="pl-new-css">
+.mkp{background:var(--surface-2,#fff);border:1px solid var(--line,#e6dfd2);border-radius:14px;padding:12px;margin-bottom:14px}
+.mk-seg{display:flex;background:rgba(160,132,92,.13);border-radius:12px;padding:3px}
+.mk-seg button{flex:1;border:none;background:transparent;border-radius:9px;padding:9px 6px;font-size:13px;color:var(--txt-2);cursor:pointer}
+.mk-seg button.on{background:var(--surface-2,#fff);color:var(--txt);font-weight:600;box-shadow:0 1px 3px rgba(60,45,25,.18)}
+.mkp-row{display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap}
+.mkp-in{flex:1;min-width:150px;margin:0!important}
+.mkp-q{border:1px solid var(--line,#e6dfd2);background:transparent;border-radius:999px;padding:8px 14px;font-size:13px;color:var(--txt-2);cursor:pointer}
+.mkp-sum{margin-top:12px;border-top:1px dashed var(--line,#e6dfd2);padding-top:8px}
+.mkp-line{display:flex;justify-content:space-between;padding:4px 0;font-size:14px;color:var(--txt-2)}
+.mkp-line b{color:var(--txt);font-weight:600}
+.mkp-due b{color:#B3402E;font-size:16px}
+.mkp-note{font-size:12px;color:var(--txt-3);margin-top:6px}
+.mkp-chg{margin-left:8px;font-size:10px;letter-spacing:.06em;background:rgba(160,132,92,.2);color:var(--cognac);border-radius:999px;padding:2px 8px;text-transform:none}
+.mkp-lnk{text-align:right;margin-top:6px}
+.mkp-edit{border:none;background:none;color:var(--cognac);font-size:13px;cursor:pointer;text-decoration:underline;padding:0}
+
 .olr-hit{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;padding-top:8px;border-top:1px dashed var(--line)}
 .olr-hit-chip{background:var(--accent-soft);border:1px solid var(--cognac-border);border-radius:999px;padding:3px 10px;font-size:12.5px;color:var(--txt)}
+
+/* сортування та фільтри списку замовлень */
+.of-btn{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--field-border);background:var(--field-bg);border-radius:10px;padding:0 14px;height:36px;font:500 13px 'Commissioner',sans-serif;color:var(--txt);cursor:pointer;white-space:nowrap}
+.of-btn svg{width:16px;height:16px}.of-btn.act{background:var(--leather,#2a2420);color:#fff;border-color:var(--leather,#2a2420)}
+.of-n{background:var(--cognac);color:#fff;border-radius:999px;font-size:11px;min-width:18px;height:18px;display:inline-flex;align-items:center;justify-content:center;padding:0 5px}.of-btn.act .of-n{background:#fff;color:#2a2420}
+.of-scrim{position:fixed;inset:0;z-index:900}
+.of-pop{position:fixed;right:28px;z-index:901;width:380px;max-width:calc(100vw - 24px);max-height:calc(100vh - 140px);overflow:auto;background:#fff;border:1px solid var(--field-border);border-radius:16px;box-shadow:0 18px 40px rgba(0,0,0,.18);padding:14px}
+.of-tabs,.of-seg{display:flex;background:var(--field-bg);border:1px solid var(--field-border);border-radius:11px;padding:3px;margin-bottom:12px}
+.of-tabs button,.of-seg button{flex:1;border:0;background:none;padding:8px 10px;border-radius:8px;font:500 12.5px 'Commissioner',sans-serif;color:var(--txt-2);cursor:pointer}
+.of-tabs button.on,.of-seg button.on{background:#fff;color:var(--txt);box-shadow:0 1px 4px rgba(0,0,0,.12)}
+.of-h{margin:0 0 8px;font:600 11px 'Commissioner',sans-serif;letter-spacing:.08em;text-transform:uppercase;color:var(--txt-2)}
+.of-chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}
+.of-chip{border:1px solid var(--field-border);background:#fff;border-radius:999px;padding:7px 13px;font:500 12.5px 'Commissioner',sans-serif;color:var(--txt-2);cursor:pointer}
+.of-chip.on{background:#2a2420;color:#fff;border-color:#2a2420}
+.of-cust{display:flex;gap:6px;align-items:center;margin-bottom:10px}.of-cust input{border:1px solid var(--field-border);background:#fff;border-radius:10px;padding:7px 9px;font:500 12.5px 'Commissioner',sans-serif;color:var(--txt)}
+.of-ft{display:flex;gap:8px;margin-top:4px}.of-ft button{flex:1;border-radius:10px;padding:11px;font:600 12.5px 'Commissioner',sans-serif;cursor:pointer;border:1px solid var(--field-border);background:#fff;color:var(--txt)}.of-ft .ok{background:#2a2420;color:#fff;border-color:#2a2420}
+.of-info{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 12px;padding:9px 13px;background:var(--accent-soft);border:1px solid var(--cognac-border);border-radius:12px;font-size:12.5px;color:var(--txt)}
+.of-info button{margin-left:auto;border:0;background:none;color:var(--cognac);font:600 12px 'Commissioner',sans-serif;cursor:pointer}
+.of-tag{display:inline-flex;gap:0;align-items:center;white-space:pre;background:#fff;border:1px solid var(--cognac-border);border-radius:999px;padding:3px 10px;font-size:12px}.of-tag.s{background:#2a2420;color:#fff;border-color:#2a2420}.of-tag a{cursor:pointer;opacity:.6;margin-left:6px}.of-tag i,.of-info i,.olr-hit-chip i{font-style:normal}
+@media (max-width:700px){.of-pop{right:12px;left:12px;width:auto}}
 .olr-hit mark{background:rgba(160,132,92,.3);color:inherit;border-radius:3px;padding:0 1px}
 
 /* ═══ Прайс (острівці) + Кошторис ═══ */
@@ -11021,6 +11213,108 @@ window.rwFull = function (n) { return n === "Чищення" ? "Чищення �
   groupTab.planning = "todayplan";
   /* стартова сторінка */
   showPage(START_PAGE);
+})();
+
+/* ═══ РЕДАГУВАННЯ ОПЛАТИ ЗАМОВЛЕННЯ (admin) ═══
+   Блок «Оплата» у формі «Редагувати» + посилання «Змінити оплату» в чеку картки.
+   На сервер: наявний POST /order/update { order_num, payment, prepayMethod } (колонки F і K листа «Замовлення»);
+   значення як при створенні замовлення: payment = "Передплата: N ₴" або "Післяплата". Сервер міняти не потрібно. */
+(function () {
+  var P = null;
+  function money(n) { return (Number(n) || 0).toLocaleString("uk-UA") + " ₴"; }
+  function totalNow() { return editState.items.reduce(function (s, i) { return s + (Number(i.total) || 0); }, 0); }
+  function ordOf(num) { return ORDERS.find(function (x) { return gv(x, "Номер замовлення") === num; }); }
+  function initP() {
+    var o = ordOf(editState.num) || {}, pay = gv(o, "Оплата"), am = extractAmt(pay), t = totalNow();
+    var mode = isPrepayStr(pay) ? ((am >= t && t > 0) ? "full" : "prepay") : "none";
+    P = { num: editState.num, mode: mode, amount: am || 0, method: gv(o, "Спосіб передоплати") || "",
+          settle: extractAmt(gv(o, "Сума доплати")), settleM: gv(o, "Спосіб доплати") };
+    P.orig = JSON.stringify([P.mode, P.amount, P.method]);
+  }
+  function prepayNow() {
+    var t = totalNow();
+    return P.mode === "full" ? t : (P.mode === "prepay" ? (Number(P.amount) || 0) : 0);
+  }
+  function sumHTML() {
+    var t = totalNow(), pre = prepayNow(), left = Math.max(0, t - pre - (P.settle || 0));
+    return "<div class='mkp-sum'><div class='mkp-line'><span>Сума замовлення</span><b>" + money(t) + "</b></div>" +
+      "<div class='mkp-line'><span>Передплата</span><b>" + (pre ? money(pre) + (P.method ? " · " + P.method : "") : "—") + "</b></div>" +
+      (P.settle ? "<div class='mkp-line'><span>Доплата (вже прийнята)</span><b>" + money(P.settle) + (P.settleM ? " · " + P.settleM : "") + "</b></div>" : "") +
+      "<div class='mkp-line mkp-due'><span>Залишок до сплати</span><b>" + money(left) + "</b></div></div>";
+  }
+  function payHTML() {
+    var t = totalNow();
+    var changed = JSON.stringify([P.mode, P.amount, P.method]) !== P.orig;
+    var seg = [["none", "Без передплати"], ["prepay", "Передплата"], ["full", "Оплачено повністю"]].map(function (x) {
+      return "<button class='" + (P.mode === x[0] ? "on" : "") + "' onclick=\"eoPay('mode','" + x[0] + "')\">" + x[1] + "</button>";
+    }).join("");
+    var amt = P.mode === "prepay"
+      ? "<div class='mkp-row'><input class='cr-input mkp-in' type='number' inputmode='numeric' placeholder='Сума передплати, ₴' value='" + (P.amount || "") + "' oninput=\"eoPay('amount',this.value,1)\">" +
+        "<button class='mkp-q' onclick=\"eoPay('amount'," + Math.round(t / 2) + ")\">50%</button>" +
+        "<button class='mkp-q' onclick=\"eoPay('mode','full')\">Вся сума</button></div>" : "";
+    var meth = P.mode !== "none"
+      ? "<div class='mkp-row'>" + ["Готівка", "Картка", "ФОП"].map(function (m) {
+          return "<button class='cr-pill" + (P.method === m ? " active" : "") + "' onclick=\"eoPay('method','" + m + "')\">" + m + "</button>";
+        }).join("") + "</div>" : "";
+    return "<div class='cr-block-label' id='eo-pay-anchor'>Оплата" + (changed ? "<span class='mkp-chg'>змінено</span>" : "") + "</div>" +
+      "<div class='mkp'><div class='mk-seg mkp-seg'>" + seg + "</div>" + amt + meth + sumHTML() +
+      "<div class='mkp-note'>Чек, залишок, каса та аналітика перерахуються після збереження.</div></div>";
+  }
+  window.eoPay = function (k, v, keep) {
+    if (!P) return;
+    if (k === "mode") {
+      P.mode = v;
+      if (v === "prepay" && !P.amount) P.amount = Math.round(totalNow() / 2);
+      if (v !== "none" && !P.method) P.method = "Готівка";
+    } else if (k === "amount") P.amount = Number(v) || 0;
+    else P[k] = v;
+    if (keep) { var sm = document.querySelector(".mkp-sum"); if (sm) sm.outerHTML = sumHTML(); return; }
+    var w = document.getElementById("eo-pay-wrap"); if (w) w.innerHTML = payHTML();
+  };
+  var prevRender = window.renderEditForm;
+  window.renderEditForm = function () {
+    prevRender();
+    if (!editState) return;
+    if (!P || P.num !== editState.num) initP();
+    var btn = document.querySelector("#odm-body .cr-create-btn"); if (!btn) return;
+    btn.parentNode.insertAdjacentHTML("beforebegin", "<div id='eo-pay-wrap'>" + payHTML() + "</div>");
+    if (window.__eoJump) { window.__eoJump = false; var a = document.getElementById("eo-pay-anchor"); if (a) a.scrollIntoView({ block: "center" }); }
+  };
+  var prevOpen = window.openEditOrder;
+  window.openEditOrder = function (num) { P = null; return prevOpen(num); };
+  window.eoEditPay = function (num) { window.__eoJump = true; window.openEditOrder(num); };
+
+  /* посилання «Змінити оплату» під «Залишок до сплати» у чеку (лише admin) */
+  var prevCard = window.openOrder;
+  window.openOrder = function (n) {
+    var r = prevCard.apply(this, arguments);
+    setTimeout(function () {
+      try {
+        if (!isAdmin()) return;
+        var b = document.querySelector(".iv-big");
+        if (b && !document.querySelector(".mkp-lnk")) b.insertAdjacentHTML("afterend", "<div class='mkp-lnk'><button class='mkp-edit' onclick=\"eoEditPay('" + n + "')\">Змінити оплату</button></div>");
+      } catch (e) {}
+    }, 60);
+    return r;
+  };
+
+  /* збереження: оплату шлемо окремим запитом перед загальним збереженням */
+  var prevSave = window.saveEditOrder;
+  window.saveEditOrder = async function () {
+    var e = editState, changed = P && e && P.num === e.num && JSON.stringify([P.mode, P.amount, P.method]) !== P.orig;
+    if (changed) {
+      var pre = prepayNow();
+      if (P.mode !== "none" && !pre) { alert("Вкажіть суму передплати"); return; }
+      var payStr = P.mode === "none" ? "Післяплата" : "Передплата: " + pre.toLocaleString("uk-UA") + " ₴";
+      var meth = P.mode === "none" ? "" : (P.method || "");
+      var o = ordOf(e.num);
+      if (o) { o["Оплата"] = payStr; o["Спосіб передоплати"] = meth; }
+      var ok = await rwPost("/order/update", { order_num: e.num, payment: payStr, prepayMethod: meth },
+        "Оплату замовлення " + e.num + " не збережено на сервері. Перевірте з'єднання й повторіть.");
+      if (ok) P.orig = JSON.stringify([P.mode, P.amount, P.method]);
+    }
+    return prevSave.apply(this, arguments);
+  };
 })();
 
 /* Підказка при створенні замовлення: приймальник не збігається з обліковим записом */
